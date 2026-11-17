@@ -1,0 +1,63 @@
+name: Zip to APK
+
+# Загрузите в репозиторий любой .zip с Android/libGDX-проектом (в корень репозитория) —
+# через пару минут APK будет в Releases и в Artifacts запуска.
+on:
+  push:
+    paths: ["*.zip"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack newest zip
+        run: |
+          ZIP="$(ls -t *.zip 2>/dev/null | head -1)"
+          [ -n "$ZIP" ] || { echo "::error::В корне репозитория нет .zip файла"; exit 1; }
+          echo "Using: $ZIP"
+          mkdir -p _src
+          unzip -q "$ZIP" -d _src
+          SETTINGS="$(find _src \( -name settings.gradle.kts -o -name settings.gradle \) | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)"
+          [ -n "$SETTINGS" ] || { echo "::error::В zip не найден settings.gradle(.kts)"; exit 1; }
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          if [ -x ./gradlew ]; then ./gradlew assembleDebug --no-daemon; else gradle assembleDebug --no-daemon; fi
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          find "$PROJECT_DIR" -path "*outputs/apk/debug/*.apk" -exec cp {} out/ \;
+          ls -la out
+          [ -n "$(ls out)" ] || { echo "::error::APK не найден"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: out/*.apk
+
+      - name: Publish to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: APK #${{ github.run_number }}
+          files: out/*.apk
